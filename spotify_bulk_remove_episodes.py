@@ -48,6 +48,26 @@ class SpotifyHTTPError(SpotifyError):
         self.body = body
 
 
+class CallbackHTTPServer(http.server.HTTPServer):
+    callback_result: dict[str, str]
+
+
+class CallbackHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if "error" in query:
+            self.server.callback_result["error"] = query["error"][0]
+        if "code" in query:
+            self.server.callback_result["code"] = query["code"][0]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"Spotify authorization complete. You can close this tab.\n")
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Bulk remove saved Spotify episodes or clear a Spotify playlist."
@@ -183,24 +203,9 @@ def wait_for_callback(redirect_uri: str) -> str:
         raise SpotifyError("automatic callback only supports localhost redirect URIs")
 
     result: dict[str, str] = {}
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler
-            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            if "error" in query:
-                result["error"] = query["error"][0]
-            if "code" in query:
-                result["code"] = query["code"][0]
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(b"Spotify authorization complete. You can close this tab.\n")
-
-        def log_message(self, format: str, *args: object) -> None:
-            return
-
     port = parsed.port or 80
-    with http.server.HTTPServer((parsed.hostname or "127.0.0.1", port), Handler) as server:
+    with CallbackHTTPServer((parsed.hostname or "127.0.0.1", port), CallbackHandler) as server:
+        server.callback_result = result
         server.handle_request()
 
     if "error" in result:
